@@ -7,7 +7,7 @@ import uuid
 import warnings
 from collections.abc import Awaitable, Callable, Hashable, Iterable, Mapping, Sequence
 from functools import reduce
-from typing import Any, cast
+from typing import Any, TypeVar, cast, overload
 
 from cycler import cycler
 
@@ -419,8 +419,74 @@ def rel_set(
     return (yield from relative_set_wrapper(abs_set(obj, *args, group=group, wait=wait, **kwargs)))
 
 
-# The format (device1, value1, device2, value2, ...)
-# is not currently able to be represented in python's type system
+_T1 = TypeVar("_T1")
+_T2 = TypeVar("_T2")
+_T3 = TypeVar("_T3")
+
+#: A (device, value) pair for :func:`mv` / :func:`mvr`
+MovePair = tuple[Movable[Any], Any]
+
+
+def _normalize_move_args(args: tuple[Any, ...]) -> list[MovePair]:
+    """Turn either ``(dev1, val1, dev2, val2, ...)`` or
+    ``((dev1, val1), (dev2, val2), ...)`` into a list of (device, value) pairs."""
+    if args and isinstance(args[0], tuple):
+        # Devices are never tuples, so a leading tuple means the paired form
+        for pair in args:
+            if not (isinstance(pair, tuple) and len(pair) == 2):
+                raise TypeError(
+                    "When passing (device, value) tuples, every positional argument "
+                    f"must be a 2-tuple, got {pair!r}"
+                )
+        return list(args)
+    return list(partition(2, args))
+
+
+# Flat form (device1, value1, device2, value2, ...) is typed up to 3 moves,
+# beyond that use the tuple form ((device1, value1), (device2, value2), ...)
+@overload
+def mv(
+    obj1: Movable[_T1],
+    value1: _T1,
+    /,
+    *,
+    group: Hashable | None = None,
+    timeout: float | None = None,
+    **kwargs: Any,
+) -> MsgGenerator[tuple[Status]]: ...
+@overload
+def mv(
+    obj1: Movable[_T1],
+    value1: _T1,
+    obj2: Movable[_T2],
+    value2: _T2,
+    /,
+    *,
+    group: Hashable | None = None,
+    timeout: float | None = None,
+    **kwargs: Any,
+) -> MsgGenerator[tuple[Status, Status]]: ...
+@overload
+def mv(
+    obj1: Movable[_T1],
+    value1: _T1,
+    obj2: Movable[_T2],
+    value2: _T2,
+    obj3: Movable[_T3],
+    value3: _T3,
+    /,
+    *,
+    group: Hashable | None = None,
+    timeout: float | None = None,
+    **kwargs: Any,
+) -> MsgGenerator[tuple[Status, Status, Status]]: ...
+@overload
+def mv(
+    *args: MovePair,
+    group: Hashable | None = None,
+    timeout: float | None = None,
+    **kwargs: Any,
+) -> MsgGenerator[tuple[Status, ...]]: ...
 @plan
 def mv(
     *args: Movable[Any] | Any,
@@ -436,7 +502,9 @@ def mv(
     Parameters
     ----------
     args :
-        device1, value1, device2, value2, ...
+        Either ``device1, value1, device2, value2, ...`` or
+        ``(device1, value1), (device2, value2), ...``. The flat form is
+        type checked for up to 3 devices; use the tuple form for more.
     group : string, optional
         Used to mark these as a unit to be waited on.
     timeout : float, optional
@@ -461,7 +529,7 @@ def mv(
     group = group or str(uuid.uuid4())
     status_objects = []
 
-    cyl = reduce(operator.add, [cycler(obj, [val]) for obj, val in partition(2, args)])
+    cyl = reduce(operator.add, [cycler(obj, [val]) for obj, val in _normalize_move_args(args)])
     (step,) = merge_cycler(cyl)
     for obj, val in step.items():
         ret = yield Msg("set", obj, val, group=group, **kwargs)
@@ -473,9 +541,55 @@ def mv(
 mov = mv  # synonym
 
 
+@overload
+def mvr(
+    obj1: Movable[_T1],
+    value1: _T1,
+    /,
+    *,
+    group: Hashable | None = None,
+    timeout: float | None = None,
+    **kwargs: Any,
+) -> MsgGenerator[tuple[Status]]: ...
+@overload
+def mvr(
+    obj1: Movable[_T1],
+    value1: _T1,
+    obj2: Movable[_T2],
+    value2: _T2,
+    /,
+    *,
+    group: Hashable | None = None,
+    timeout: float | None = None,
+    **kwargs: Any,
+) -> MsgGenerator[tuple[Status, Status]]: ...
+@overload
+def mvr(
+    obj1: Movable[_T1],
+    value1: _T1,
+    obj2: Movable[_T2],
+    value2: _T2,
+    obj3: Movable[_T3],
+    value3: _T3,
+    /,
+    *,
+    group: Hashable | None = None,
+    timeout: float | None = None,
+    **kwargs: Any,
+) -> MsgGenerator[tuple[Status, Status, Status]]: ...
+@overload
+def mvr(
+    *args: MovePair,
+    group: Hashable | None = None,
+    timeout: float | None = None,
+    **kwargs: Any,
+) -> MsgGenerator[tuple[Status, ...]]: ...
 @plan
 def mvr(
-    *args: Movable[Any] | Any, group: Hashable | None = None, timeout: float | None = None, **kwargs: Any
+    *args: Any,
+    group: Hashable | None = None,
+    timeout: float | None = None,
+    **kwargs: Any,
 ) -> MsgGenerator[tuple[Status, ...]]:
     """
     Move one or more devices to a relative setpoint. Wait for all to complete.
@@ -485,7 +599,9 @@ def mvr(
     Parameters
     ----------
     args :
-        device1, value1, device2, value2, ...
+        Either ``device1, value1, device2, value2, ...`` or
+        ``(device1, value1), (device2, value2), ...``. The flat form is
+        type checked for up to 3 devices; use the tuple form for more.
     group : string, optional
         Used to mark these as a unit to be waited on.
     timeout : float, optional
@@ -507,15 +623,14 @@ def mvr(
     :func:`bluesky.plan_stubs.rel_set`
     :func:`bluesky.plan_stubs.mv`
     """
-    objs = []
-    for obj, val in partition(2, args):  # noqa: B007
-        objs.append(obj)
+    pairs = _normalize_move_args(args)
+    objs = [obj for obj, _ in pairs]
 
     from .preprocessors import relative_set_decorator
 
     @relative_set_decorator(objs)
     def inner_mvr():
-        return (yield from mv(*args, group=group, timeout=timeout, **kwargs))
+        return (yield from mv(*pairs, group=group, timeout=timeout, **kwargs))
 
     return (yield from inner_mvr())
 

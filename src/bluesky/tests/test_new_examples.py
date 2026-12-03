@@ -1283,3 +1283,32 @@ def test_cache_used_correct_number_of_times_for_object(RE, hw):
 
     assert mock_read.call_count == expected_read_calls
     assert mock_describe.call_count == expected_read_describe_calls
+
+
+def test_mv_tuple_form_matches_flat_form(hw):
+    flat = list(mv(hw.motor1, 1, hw.motor2, 2, hw.motor3, 3, timeout=5))
+    paired = list(mv((hw.motor1, 1), (hw.motor2, 2), (hw.motor3, 3), timeout=5))
+    strip_group(flat)
+    strip_group(paired)
+    assert flat == paired
+
+
+def test_mv_tuple_form_more_than_three(RE, hw):
+    motors = [hw.motor1, hw.motor2, hw.motor3, hw.motor]
+    RE(mv(*((m, i) for i, m in enumerate(motors, start=1))))
+    assert [m.position for m in motors] == [1, 2, 3, 4]
+
+
+def test_mvr_tuple_form(RE, hw):
+    hw.motor1.set(10)
+    hw.motor2.set(20)
+    RE(mvr((hw.motor1, 1), (hw.motor2, 2)))
+    assert hw.motor1.position == 11
+    assert hw.motor2.position == 22
+
+
+def test_mv_tuple_form_rejects_bad_pairs(hw):
+    with pytest.raises(TypeError, match="2-tuple"):
+        list(mv((hw.motor1, 1), (hw.motor2, 2, 3)))
+    with pytest.raises(TypeError, match="2-tuple"):
+        list(mv((hw.motor1, 1), hw.motor2, 2))
